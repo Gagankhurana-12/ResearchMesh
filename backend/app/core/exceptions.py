@@ -88,6 +88,30 @@ class ConflictError(AppException):
         )
 
 
+class PayloadTooLargeError(AppException):
+    def __init__(
+        self, message: str = "Uploaded file exceeds maximum allowed size.", details: Any = None
+    ) -> None:
+        super().__init__(
+            message,
+            code="payload_too_large",
+            status_code=413,
+            details=details,
+        )
+
+
+class ConfigurationError(AppException):
+    def __init__(
+        self, message: str = "Required server configuration is missing.", details: Any = None
+    ) -> None:
+        super().__init__(
+            message,
+            code="configuration_error",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            details=details,
+        )
+
+
 class DatabaseUnavailableError(AppException):
     def __init__(
         self,

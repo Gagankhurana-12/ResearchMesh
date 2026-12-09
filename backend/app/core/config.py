@@ -43,6 +43,18 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str | None = None
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
 
+    STORAGE_BACKEND: Literal["local", "s3"] = "local"
+    LOCAL_STORAGE_DIR: str = "storage/uploads"
+    S3_BUCKET: str | None = None
+    S3_REGION: str = "auto"
+    S3_ENDPOINT_URL: str | None = None
+    S3_ACCESS_KEY_ID: str | None = None
+    S3_SECRET_ACCESS_KEY: str | None = None
+
+    MAX_UPLOAD_SIZE_MB: int = Field(default=25, ge=1, le=200)
+    CHUNK_SIZE_CHARS: int = Field(default=1200, ge=200, le=8000)
+    CHUNK_OVERLAP_CHARS: int = Field(default=200, ge=0, le=2000)
+
     JWT_SECRET_KEY: str = "dev-only-change-me-researchmesh-secret-key-32bytes"
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60, ge=1, le=10080)
@@ -91,7 +103,7 @@ class Settings(BaseSettings):
         return self.DATABASE_URL
 
     @model_validator(mode="after")
-    def validate_jwt_secret_for_environment(self) -> "Settings":
+    def validate_runtime_settings(self) -> "Settings":
         if self.APP_ENV in ("production", "staging"):
             if (
                 not self.JWT_SECRET_KEY
@@ -101,6 +113,8 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "JWT_SECRET_KEY must be set to a strong >=32 character secret in staging/production."
                 )
+        if self.CHUNK_OVERLAP_CHARS >= self.CHUNK_SIZE_CHARS:
+            raise ValueError("CHUNK_OVERLAP_CHARS must be smaller than CHUNK_SIZE_CHARS.")
         return self
 
 

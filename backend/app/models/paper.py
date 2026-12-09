@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from enum import Enum
 import uuid
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,15 @@ from app.db.base import Base, TimestampMixin
 if TYPE_CHECKING:
     from app.models.user import User
     from app.models.workspace import Workspace
+
+
+class PaperStatus(str, Enum):
+    """Lifecycle states for PDF ingestion."""
+
+    UPLOADED = "uploaded"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 
 class Paper(TimestampMixin, Base):
@@ -49,12 +59,23 @@ class Paper(TimestampMixin, Base):
     abstract: Mapped[str | None] = mapped_column(Text, nullable=True)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    file_sha256: Mapped[str | None] = mapped_column(
+        String(64), index=True, nullable=True
+    )
+    storage_backend: Mapped[str] = mapped_column(
+        String(32), default="local", nullable=False
+    )
+    storage_key: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     file_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[str] = mapped_column(
-        String(32), default="pending", index=True, nullable=False
+        String(32), default=PaperStatus.UPLOADED.value, index=True, nullable=False
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     workspace: Mapped["Workspace"] = relationship("Workspace", back_populates="papers")
     uploaded_by: Mapped["User | None"] = relationship(

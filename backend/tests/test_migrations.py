@@ -32,6 +32,15 @@ def test_alembic_upgrade_and_downgrade(tmp_path: Path) -> None:
             "alembic_version",
         }
         assert expected_tables.issubset(tables)
+
+        paper_columns = {col["name"] for col in inspector.get_columns("papers")}
+        assert {
+            "file_sha256",
+            "storage_backend",
+            "storage_key",
+            "chunk_count",
+            "processed_at",
+        }.issubset(paper_columns)
     finally:
         engine.dispose()
 
