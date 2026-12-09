@@ -2,6 +2,7 @@
 
 from app.models.conversation import Conversation, Message
 from app.models.paper import DocumentChunk, Paper
+from app.models.research import PaperInsight, ResearchAnalysis
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember
 
@@ -13,4 +14,6 @@ __all__ = [
     "DocumentChunk",
     "Conversation",
     "Message",
+    "PaperInsight",
+    "ResearchAnalysis",
 ]

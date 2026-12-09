@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 from app.llm.base import LLMMessage
 from app.models.conversation import Message
 from app.models.paper import DocumentChunk, Paper, PaperStatus
-from app.retrieval.vector_store import RetrievedVectorChunk
+from app.retrieval.embeddings import EmbeddingProvider
+from app.retrieval.vector_store import RetrievedVectorChunk, VectorStore
 
 
 @dataclass(slots=True)
@@ -73,6 +74,65 @@ def trim_conversation_history(
     return selected_reversed
 
 
+def assemble_sources_context(
+    ranked_rows: list[tuple[DocumentChunk, Paper, float]],
+    *,
+    max_context_tokens: int = 3500,
+    history_messages: list[LLMMessage] | None = None,
+) -> AssembledContext:
+    """Pack PostgreSQL-backed chunks into tagged prompt sources within token budget."""
+    resolved_history = history_messages or []
+    if not ranked_rows:
+        return AssembledContext(
+            sources=[],
+            source_map={},
+            context_text="",
+            history_messages=resolved_history,
+            total_context_tokens=0,
+        )
+
+    sources: list[RetrievedSource] = []
+    source_map: dict[str, RetrievedSource] = {}
+    context_blocks: list[str] = []
+    total_tokens = 0
+
+    for idx, (chunk, paper, score) in enumerate(ranked_rows, start=1):
+        source_tag = f"S{idx}"
+        chunk_tokens = (chunk.token_count or _estimate_tokens(chunk.content)) + 30
+        if sources and total_tokens + chunk_tokens > max_context_tokens:
+            continue
+
+        source = RetrievedSource(
+            source_tag=source_tag,
+            chunk_id=chunk.id,
+            paper_id=paper.id,
+            paper_title=paper.title,
+            authors=paper.authors,
+            publication_year=paper.publication_year,
+            page_number=chunk.page_number,
+            chunk_index=chunk.chunk_index,
+            content=chunk.content,
+            token_count=chunk.token_count or _estimate_tokens(chunk.content),
+            score=score,
+        )
+        sources.append(source)
+        source_map[source_tag] = source
+        context_blocks.append(
+            f"[{source_tag}] Paper Title: {paper.title} | "
+            f"Paper ID: {paper.id} | Page: {chunk.page_number}\n"
+            f"Excerpt:\n{chunk.content}"
+        )
+        total_tokens += chunk_tokens
+
+    return AssembledContext(
+        sources=sources,
+        source_map=source_map,
+        context_text="\n\n---\n\n".join(context_blocks),
+        history_messages=resolved_history,
+        total_context_tokens=total_tokens,
+    )
+
+
 def hydrate_and_assemble_context(
     db: Session,
     *,
@@ -91,13 +151,7 @@ def hydrate_and_assemble_context(
     )
 
     if not vector_hits:
-        return AssembledContext(
-            sources=[],
-            source_map={},
-            context_text="",
-            history_messages=history_messages,
-            total_context_tokens=0,
-        )
+        return assemble_sources_context([], history_messages=history_messages)
 
     best_score_by_chunk: dict[uuid.UUID, float] = {}
     for hit in vector_hits:
@@ -117,48 +171,87 @@ def hydrate_and_assemble_context(
     rows = db.execute(stmt).all()
 
     ranked_rows = sorted(
-        rows,
-        key=lambda row: best_score_by_chunk.get(row[0].id, 0.0),
+        [(chunk, paper, best_score_by_chunk[chunk.id]) for chunk, paper in rows],
+        key=lambda item: item[2],
         reverse=True,
     )
-
-    sources: list[RetrievedSource] = []
-    source_map: dict[str, RetrievedSource] = {}
-    context_blocks: list[str] = []
-    total_tokens = 0
-
-    for idx, (chunk, paper) in enumerate(ranked_rows, start=1):
-        source_tag = f"S{idx}"
-        chunk_tokens = (chunk.token_count or _estimate_tokens(chunk.content)) + 30
-        if sources and total_tokens + chunk_tokens > max_context_tokens:
-            continue
-
-        source = RetrievedSource(
-            source_tag=source_tag,
-            chunk_id=chunk.id,
-            paper_id=paper.id,
-            paper_title=paper.title,
-            authors=paper.authors,
-            publication_year=paper.publication_year,
-            page_number=chunk.page_number,
-            chunk_index=chunk.chunk_index,
-            content=chunk.content,
-            token_count=chunk.token_count or _estimate_tokens(chunk.content),
-            score=best_score_by_chunk[chunk.id],
-        )
-        sources.append(source)
-        source_map[source_tag] = source
-        context_blocks.append(
-            f"[{source_tag}] Paper Title: {paper.title} | "
-            f"Paper ID: {paper.id} | Page: {chunk.page_number}\n"
-            f"Excerpt:\n{chunk.content}"
-        )
-        total_tokens += chunk_tokens
-
-    return AssembledContext(
-        sources=sources,
-        source_map=source_map,
-        context_text="\n\n---\n\n".join(context_blocks),
+    return assemble_sources_context(
+        ranked_rows,
+        max_context_tokens=max_context_tokens,
         history_messages=history_messages,
-        total_context_tokens=total_tokens,
+    )
+
+
+def retrieve_balanced_paper_context(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    paper_ids: list[uuid.UUID],
+    query_text: str,
+    embedding_provider: EmbeddingProvider,
+    vector_store: VectorStore,
+    per_paper_limit: int = 4,
+    max_context_tokens: int = 3500,
+) -> AssembledContext:
+    """Retrieve and hydrate balanced chunks per paper via Qdrant + PostgreSQL."""
+    if not paper_ids:
+        return assemble_sources_context([])
+
+    query_embedding = embedding_provider.embed_query(query_text)
+    collected_hits: list[RetrievedVectorChunk] = []
+
+    for pid in paper_ids:
+        paper_hits = vector_store.search_chunks(
+            query_embedding=query_embedding,
+            workspace_id=workspace_id,
+            paper_ids=[pid],
+            limit=per_paper_limit,
+            score_threshold=None,
+        )
+        collected_hits.extend(paper_hits)
+
+    # Interleave hits across papers so token trimming preserves multi-paper coverage
+    by_paper: dict[uuid.UUID, list[RetrievedVectorChunk]] = {pid: [] for pid in paper_ids}
+    for hit in collected_hits:
+        by_paper.setdefault(hit.paper_id, []).append(hit)
+
+    interleaved: list[RetrievedVectorChunk] = []
+    max_len = max((len(items) for items in by_paper.values()), default=0)
+    for idx in range(max_len):
+        for pid in paper_ids:
+            items = by_paper.get(pid, [])
+            if idx < len(items):
+                interleaved.append(items[idx])
+
+    if not interleaved:
+        return assemble_sources_context([])
+
+    best_score_by_chunk = {hit.chunk_id: hit.score for hit in interleaved}
+    stmt = (
+        select(DocumentChunk, Paper)
+        .join(Paper, DocumentChunk.paper_id == Paper.id)
+        .where(
+            DocumentChunk.id.in_(list(best_score_by_chunk.keys())),
+            Paper.workspace_id == workspace_id,
+            Paper.status == PaperStatus.COMPLETED.value,
+        )
+    )
+    rows_by_id = {
+        chunk.id: (chunk, paper) for chunk, paper in db.execute(stmt).all()
+    }
+
+    ordered_rows: list[tuple[DocumentChunk, Paper, float]] = []
+    seen_chunks: set[uuid.UUID] = set()
+    for hit in interleaved:
+        if hit.chunk_id in seen_chunks:
+            continue
+        pair = rows_by_id.get(hit.chunk_id)
+        if pair is None:
+            continue
+        seen_chunks.add(hit.chunk_id)
+        ordered_rows.append((pair[0], pair[1], hit.score))
+
+    return assemble_sources_context(
+        ordered_rows,
+        max_context_tokens=max_context_tokens,
     )

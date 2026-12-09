@@ -29,6 +29,8 @@ def test_alembic_upgrade_and_downgrade(tmp_path: Path) -> None:
             "document_chunks",
             "conversations",
             "messages",
+            "paper_insights",
+            "research_analyses",
             "alembic_version",
         }
         assert expected_tables.issubset(tables)

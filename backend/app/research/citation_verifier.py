@@ -14,6 +14,15 @@ ConfidenceLevel = Literal["high", "medium", "low"]
 
 _BRACKET_TAG_RE = re.compile(r"\[([A-Za-z0-9_:-]+)\]")
 _VALID_CONFIDENCE = {"high", "medium", "low"}
+_GLOBAL_NOVELTY_PATTERNS = (
+    (
+        re.compile(
+            r"\b(?:globally novel|novel worldwide|first (?:study|work|paper) ever|never been studied (?:anywhere|before)|no existing (?:research|studies|work) (?:anywhere|exists?))\b",
+            re.IGNORECASE,
+        ),
+        "underexplored within the analyzed workspace collection",
+    ),
+)
 
 
 @dataclass(slots=True)
@@ -52,7 +61,8 @@ class VerifiedRAGResult:
     rejected_citation_ids: list[str]
 
 
-def _extract_json_object(raw_content: str) -> dict[str, Any]:
+def parse_llm_json(raw_content: str) -> dict[str, Any]:
+    """Parse a JSON object from LLM output, tolerating markdown code fences."""
     text = raw_content.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -83,7 +93,10 @@ def _extract_json_object(raw_content: str) -> dict[str, Any]:
     return parsed
 
 
-def _build_excerpt(source_content: str, candidate_quote: object, max_chars: int = 320) -> str:
+def build_excerpt(
+    source_content: str, candidate_quote: object = None, max_chars: int = 320
+) -> str:
+    """Return a verbatim excerpt from source_content, validating any suggested quote."""
     if isinstance(candidate_quote, str):
         quote = candidate_quote.strip()
         if quote and quote in source_content:
@@ -94,6 +107,81 @@ def _build_excerpt(source_content: str, candidate_quote: object, max_chars: int 
         return normalized
     clipped = normalized[:max_chars].rsplit(" ", 1)[0].strip()
     return f"{clipped}..."
+
+
+def resolve_verified_citations(
+    raw_cited_ids: object,
+    source_map: dict[str, RetrievedSource],
+    *,
+    raw_quotes: dict[str, Any] | None = None,
+    allowed_paper_id: uuid.UUID | None = None,
+) -> tuple[list[VerifiedCitation], list[str]]:
+    """Resolve cited source IDs strictly against retrieved PostgreSQL sources."""
+    if not isinstance(raw_cited_ids, list):
+        return [], []
+
+    quotes = raw_quotes if isinstance(raw_quotes, dict) else {}
+    verified: list[VerifiedCitation] = []
+    rejected: list[str] = []
+    seen: set[str] = set()
+
+    for item in raw_cited_ids:
+        sid = str(item).strip()
+        if not sid or sid in seen:
+            continue
+        src = source_map.get(sid)
+        if src is None or (
+            allowed_paper_id is not None and src.paper_id != allowed_paper_id
+        ):
+            rejected.append(sid)
+            continue
+
+        seen.add(sid)
+        verified.append(
+            VerifiedCitation(
+                source_tag=sid,
+                chunk_id=src.chunk_id,
+                paper_id=src.paper_id,
+                paper_title=src.paper_title,
+                page_number=src.page_number,
+                supporting_excerpt=build_excerpt(src.content, quotes.get(sid)),
+                similarity_score=round(src.score, 4),
+            )
+        )
+
+    if rejected:
+        logger.warning(
+            "Rejected %d unverified citation identifier(s): %s",
+            len(rejected),
+            rejected,
+        )
+    return verified, rejected
+
+
+def serialize_citations(citations: list[VerifiedCitation]) -> list[dict[str, Any]]:
+    """Serialize verified citations to JSON-compatible dicts."""
+    return [
+        {
+            "source_tag": c.source_tag,
+            "chunk_id": str(c.chunk_id),
+            "paper_id": str(c.paper_id),
+            "paper_title": c.paper_title,
+            "page_number": c.page_number,
+            "supporting_excerpt": c.supporting_excerpt,
+            "similarity_score": c.similarity_score,
+        }
+        for c in citations
+    ]
+
+
+def sanitize_global_novelty_claims(text: str) -> str:
+    """Prevent global-novelty overclaims scoped only to uploaded workspace papers."""
+    updated = text
+    for pattern, replacement in _GLOBAL_NOVELTY_PATTERNS:
+        if pattern.search(updated):
+            logger.warning("Rewrote unsupported global novelty claim in gap hypothesis.")
+            updated = pattern.sub(replacement, updated)
+    return updated
 
 
 def _sanitize_answer_tags(
@@ -111,8 +199,11 @@ def _sanitize_answer_tags(
                 referenced_valid.append(token)
             return match.group(0)
 
-        # Strip unverified citation-like markers (e.g., S99, chunk_1, paper-1)
-        if re.match(r"^(?:S\d+|chunk[_-].+|paper[_-].+|cite[_-].+|\d+)$", token, re.IGNORECASE):
+        if re.match(
+            r"^(?:S\d+|chunk[_-].+|paper[_-].+|cite[_-].+|\d+)$",
+            token,
+            re.IGNORECASE,
+        ):
             if token not in rejected_inline:
                 rejected_inline.append(token)
             return ""
@@ -128,7 +219,7 @@ def verify_llm_response(
     source_map: dict[str, RetrievedSource],
 ) -> VerifiedRAGResult:
     """Parse LLM JSON and verify every citation strictly against retrieved sources."""
-    parsed = _extract_json_object(raw_content)
+    parsed = parse_llm_json(raw_content)
 
     raw_answer = str(parsed.get("answer") or "").strip()
     raw_cited = parsed.get("cited_source_ids")
@@ -151,44 +242,15 @@ def verify_llm_response(
         raw_answer, valid_keys
     )
 
-    verified_ids: list[str] = []
-    rejected_ids: list[str] = list(rejected_inline)
-
-    for item in raw_cited:
-        sid = str(item).strip()
-        if not sid:
-            continue
-        if sid in valid_keys:
-            if sid not in verified_ids:
-                verified_ids.append(sid)
-        elif sid not in rejected_ids:
-            rejected_ids.append(sid)
-
+    combined_ids: list[str] = [str(item).strip() for item in raw_cited if str(item).strip()]
     for sid in inline_valid:
-        if sid not in verified_ids:
-            verified_ids.append(sid)
+        if sid not in combined_ids:
+            combined_ids.append(sid)
 
-    if rejected_ids:
-        logger.warning(
-            "Rejected %d unverified citation identifier(s): %s",
-            len(rejected_ids),
-            rejected_ids,
-        )
-
-    citations: list[VerifiedCitation] = []
-    for sid in verified_ids:
-        src = source_map[sid]
-        citations.append(
-            VerifiedCitation(
-                source_tag=sid,
-                chunk_id=src.chunk_id,
-                paper_id=src.paper_id,
-                paper_title=src.paper_title,
-                page_number=src.page_number,
-                supporting_excerpt=_build_excerpt(src.content, raw_quotes.get(sid)),
-                similarity_score=round(src.score, 4),
-            )
-        )
+    citations, rejected_list = resolve_verified_citations(
+        combined_ids, source_map, raw_quotes=raw_quotes
+    )
+    rejected_ids = list(dict.fromkeys([*rejected_inline, *rejected_list]))
 
     insufficient_evidence = model_insufficient or len(citations) == 0
     if insufficient_evidence:
@@ -220,7 +282,6 @@ def verify_llm_response(
             else f"Answer grounded in {len(citations)} verified passage(s)."
         )
 
-    # Aggregate unique papers actually used in verified citations
     papers_map: dict[uuid.UUID, PaperUsed] = {}
     for citation in citations:
         src = source_map[citation.source_tag]
