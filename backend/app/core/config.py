@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str | None = None
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
 
+    RAG_TOP_K: int = Field(default=8, ge=1, le=30)
+    RAG_MIN_SIMILARITY_SCORE: float = Field(default=0.2, ge=0.0, le=1.0)
+    RAG_MAX_CONTEXT_TOKENS: int = Field(default=3500, ge=500, le=24000)
+    RAG_MAX_HISTORY_TURNS: int = Field(default=6, ge=0, le=20)
+    RAG_MAX_HISTORY_TOKENS: int = Field(default=1000, ge=0, le=6000)
+
     STORAGE_BACKEND: Literal["local", "s3"] = "local"
     LOCAL_STORAGE_DIR: str = "storage/uploads"
     S3_BUCKET: str | None = None

@@ -23,6 +23,19 @@ class ChunkVectorRecord:
     embedding: list[float]
 
 
+@dataclass(slots=True)
+class RetrievedVectorChunk:
+    """Vector search hit returned from Qdrant."""
+
+    chunk_id: uuid.UUID
+    paper_id: uuid.UUID
+    workspace_id: uuid.UUID
+    page_number: int
+    chunk_index: int
+    score: float
+    content: str
+
+
 class VectorStore(ABC):
     """Abstract vector database interface."""
 
@@ -33,6 +46,18 @@ class VectorStore(ABC):
     @abstractmethod
     def upsert_chunks(self, records: list[ChunkVectorRecord]) -> list[str]:
         """Upsert chunk vectors and return their point IDs."""
+
+    @abstractmethod
+    def search_chunks(
+        self,
+        *,
+        query_embedding: list[float],
+        workspace_id: uuid.UUID,
+        paper_ids: list[uuid.UUID] | None = None,
+        limit: int = 8,
+        score_threshold: float | None = None,
+    ) -> list[RetrievedVectorChunk]:
+        """Search chunk vectors filtered by workspace and optional paper IDs."""
 
     @abstractmethod
     def delete_by_paper_id(self, paper_id: uuid.UUID) -> None:
@@ -116,6 +141,73 @@ class QdrantVectorStore(VectorStore):
 
         return point_ids
 
+    def search_chunks(
+        self,
+        *,
+        query_embedding: list[float],
+        workspace_id: uuid.UUID,
+        paper_ids: list[uuid.UUID] | None = None,
+        limit: int = 8,
+        score_threshold: float | None = None,
+    ) -> list[RetrievedVectorChunk]:
+        try:
+            if not self._client.collection_exists(self.collection_name):
+                return []
+
+            must_conditions: list[qdrant_models.Condition] = [
+                qdrant_models.FieldCondition(
+                    key="workspace_id",
+                    match=qdrant_models.MatchValue(value=str(workspace_id)),
+                )
+            ]
+            if paper_ids:
+                must_conditions.append(
+                    qdrant_models.FieldCondition(
+                        key="paper_id",
+                        match=qdrant_models.MatchAny(
+                            any=[str(pid) for pid in paper_ids]
+                        ),
+                    )
+                )
+
+            response = self._client.query_points(
+                collection_name=self.collection_name,
+                query=query_embedding,
+                query_filter=qdrant_models.Filter(must=must_conditions),
+                limit=limit,
+                score_threshold=score_threshold,
+                with_payload=True,
+            )
+        except Exception as exc:
+            raise ExternalServiceError(
+                f"Failed to query Qdrant vectors ({type(exc).__name__})."
+            ) from exc
+
+        hits: list[RetrievedVectorChunk] = []
+        for point in response.points:
+            payload = point.payload or {}
+            try:
+                chunk_id = uuid.UUID(str(payload.get("chunk_id") or point.id))
+                paper_id = uuid.UUID(str(payload["paper_id"]))
+                hit_workspace_id = uuid.UUID(str(payload["workspace_id"]))
+                page_number = int(payload["page_number"])
+                chunk_index = int(payload.get("chunk_index", 0))
+            except (KeyError, ValueError, TypeError):
+                continue
+
+            hits.append(
+                RetrievedVectorChunk(
+                    chunk_id=chunk_id,
+                    paper_id=paper_id,
+                    workspace_id=hit_workspace_id,
+                    page_number=page_number,
+                    chunk_index=chunk_index,
+                    score=float(point.score),
+                    content=str(payload.get("content") or ""),
+                )
+            )
+        return hits
+
     def delete_by_paper_id(self, paper_id: uuid.UUID) -> None:
         try:
             if not self._client.collection_exists(self.collection_name):
@@ -151,7 +243,7 @@ def get_vector_store(settings: Settings | None = None) -> VectorStore:
     resolved = settings or get_settings()
     if not resolved.QDRANT_URL:
         raise ConfigurationError(
-            "QDRANT_URL must be configured to store document vectors."
+            "QDRANT_URL must be configured to store and search document vectors."
         )
     return QdrantVectorStore(
         url=resolved.QDRANT_URL,

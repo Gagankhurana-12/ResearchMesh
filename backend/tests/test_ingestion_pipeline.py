@@ -10,7 +10,11 @@ from app.db.session import get_session_factory
 from app.ingestion.pipeline import run_paper_ingestion
 from app.models.paper import DocumentChunk, Paper
 from app.retrieval.embeddings import EmbeddingProvider
-from app.retrieval.vector_store import ChunkVectorRecord, VectorStore
+from app.retrieval.vector_store import (
+    ChunkVectorRecord,
+    RetrievedVectorChunk,
+    VectorStore,
+)
 from app.services.storage import LocalStorageBackend
 
 
@@ -36,6 +40,35 @@ class InMemoryVectorStore(VectorStore):
         for rec in records:
             self.points[str(rec.chunk_id)] = rec
         return [str(rec.chunk_id) for rec in records]
+
+    def search_chunks(
+        self,
+        *,
+        query_embedding: list[float],
+        workspace_id: uuid.UUID,
+        paper_ids: list[uuid.UUID] | None = None,
+        limit: int = 8,
+        score_threshold: float | None = None,
+    ) -> list[RetrievedVectorChunk]:
+        allowed_papers = set(paper_ids) if paper_ids else None
+        results: list[RetrievedVectorChunk] = []
+        for rec in self.points.values():
+            if rec.workspace_id != workspace_id:
+                continue
+            if allowed_papers is not None and rec.paper_id not in allowed_papers:
+                continue
+            results.append(
+                RetrievedVectorChunk(
+                    chunk_id=rec.chunk_id,
+                    paper_id=rec.paper_id,
+                    workspace_id=rec.workspace_id,
+                    page_number=rec.page_number,
+                    chunk_index=rec.chunk_index,
+                    score=0.9,
+                    content=rec.content,
+                )
+            )
+        return results[:limit]
 
     def delete_by_paper_id(self, paper_id: uuid.UUID) -> None:
         to_remove = [

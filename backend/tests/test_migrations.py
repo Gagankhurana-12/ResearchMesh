@@ -41,6 +41,9 @@ def test_alembic_upgrade_and_downgrade(tmp_path: Path) -> None:
             "chunk_count",
             "processed_at",
         }.issubset(paper_columns)
+
+        message_columns = {col["name"] for col in inspector.get_columns("messages")}
+        assert "evidence_metadata" in message_columns
     finally:
         engine.dispose()
 
