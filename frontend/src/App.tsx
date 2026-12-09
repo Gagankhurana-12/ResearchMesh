@@ -1,71 +1,77 @@
-import { useCallback, useEffect, useState } from "react";
-import { fetchHealth } from "./api/client";
-import { Sidebar } from "./components/layout/Sidebar";
-import { TopBar } from "./components/layout/TopBar";
-import { WorkspacePanel } from "./components/workspace/WorkspacePanel";
-import type { HealthResponse, WorkspaceSection } from "./types/api";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { ProtectedRoute } from "./components/auth/ProtectedRoute";
+import { AuthProvider } from "./context/AuthContext";
+import { ToastProvider } from "./context/ToastContext";
+import { AuthPage } from "./pages/AuthPage";
+import { ChatPage } from "./pages/ChatPage";
+import { CitationsPage } from "./pages/CitationsPage";
+import { ComparePage } from "./pages/ComparePage";
+import { GapsPage } from "./pages/GapsPage";
+import { LandingPage } from "./pages/LandingPage";
+import { LibraryPage } from "./pages/LibraryPage";
+import { PaperDetailPage } from "./pages/PaperDetailPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { UploadPage } from "./pages/UploadPage";
+import { WorkspaceDashboardPage } from "./pages/WorkspaceDashboardPage";
+import { WorkspacesPage } from "./pages/WorkspacesPage";
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/" element={<LandingPage />} />
+      <Route path="/login" element={<AuthPage mode="login" />} />
+      <Route path="/register" element={<AuthPage mode="register" />} />
+
+      <Route element={<ProtectedRoute />}>
+        <Route path="/workspaces" element={<WorkspacesPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+
+        <Route
+          path="/workspaces/:workspaceId"
+          element={<WorkspaceDashboardPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/library"
+          element={<LibraryPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/upload"
+          element={<UploadPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/papers/:paperId"
+          element={<PaperDetailPage />}
+        />
+        <Route path="/workspaces/:workspaceId/chat" element={<ChatPage />} />
+        <Route
+          path="/workspaces/:workspaceId/citations"
+          element={<CitationsPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/compare"
+          element={<ComparePage />}
+        />
+        <Route path="/workspaces/:workspaceId/gaps" element={<GapsPage />} />
+        <Route
+          path="/workspaces/:workspaceId/settings"
+          element={<SettingsPage />}
+        />
+      </Route>
+
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
 
 export function App() {
-  const [activeSection, setActiveSection] =
-    useState<WorkspaceSection>("library");
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadHealth = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await fetchHealth(signal);
-      setHealth(result);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return;
-      }
-      setHealth(null);
-      setError(
-        err instanceof Error ? err.message : "Failed to check backend health.",
-      );
-    } finally {
-      if (!signal?.aborted) {
-        setLoading(false);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadHealth(controller.signal);
-    return () => controller.abort();
-  }, [loadHealth]);
-
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 lg:flex-row">
-      <Sidebar
-        activeSection={activeSection}
-        onSelectSection={setActiveSection}
-        health={health}
-        loading={loading}
-        error={error}
-      />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar
-          activeSection={activeSection}
-          health={health}
-          loading={loading}
-          onRefreshHealth={() => void loadHealth()}
-        />
-        <main className="flex-1">
-          <WorkspacePanel
-            activeSection={activeSection}
-            health={health}
-            loading={loading}
-            error={error}
-            onRetryHealth={() => void loadHealth()}
-          />
-        </main>
-      </div>
-    </div>
+    <ToastProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </AuthProvider>
+    </ToastProvider>
   );
 }
 
