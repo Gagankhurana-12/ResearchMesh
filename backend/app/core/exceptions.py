@@ -2,6 +2,7 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -45,6 +46,44 @@ class NotFoundError(AppException):
             message,
             code="not_found",
             status_code=status.HTTP_404_NOT_FOUND,
+            details=details,
+        )
+
+
+class UnauthorizedError(AppException):
+    def __init__(
+        self, message: str = "Authentication required.", details: Any = None
+    ) -> None:
+        super().__init__(
+            message,
+            code="unauthorized",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            details=details,
+        )
+
+
+class ForbiddenError(AppException):
+    def __init__(
+        self,
+        message: str = "You do not have permission to access this resource.",
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message,
+            code="forbidden",
+            status_code=status.HTTP_403_FORBIDDEN,
+            details=details,
+        )
+
+
+class ConflictError(AppException):
+    def __init__(
+        self, message: str = "Resource already exists.", details: Any = None
+    ) -> None:
+        super().__init__(
+            message,
+            code="conflict",
+            status_code=status.HTTP_409_CONFLICT,
             details=details,
         )
 
@@ -97,7 +136,7 @@ def _build_error_response(
             request_id=_get_request_id(request),
         )
     )
-    return JSONResponse(status_code=status_code, content=payload.model_dump())
+    return JSONResponse(status_code=status_code, content=jsonable_encoder(payload))
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -138,12 +177,16 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         logger.info("Request validation failed on %s %s", request.method, request.url.path)
+        encoded_errors = jsonable_encoder(
+            exc.errors(),
+            custom_encoder={Exception: lambda err: str(err)},
+        )
         return _build_error_response(
             status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
             code="validation_error",
             message="Request validation failed.",
             request=request,
-            details=exc.errors(),
+            details=encoded_errors,
         )
 
     @app.exception_handler(Exception)

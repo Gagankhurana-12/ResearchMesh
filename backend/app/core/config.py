@@ -2,7 +2,7 @@ from functools import lru_cache
 import json
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -42,6 +42,10 @@ class Settings(BaseSettings):
 
     GROQ_API_KEY: str | None = None
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
+
+    JWT_SECRET_KEY: str = "dev-only-change-me-researchmesh-secret-key-32bytes"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60, ge=1, le=10080)
 
     @field_validator("API_V1_PREFIX")
     @classmethod
@@ -85,6 +89,19 @@ class Settings(BaseSettings):
         if self.DATABASE_URL.startswith("postgresql://"):
             return self.DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
         return self.DATABASE_URL
+
+    @model_validator(mode="after")
+    def validate_jwt_secret_for_environment(self) -> "Settings":
+        if self.APP_ENV in ("production", "staging"):
+            if (
+                not self.JWT_SECRET_KEY
+                or self.JWT_SECRET_KEY.startswith("dev-only-")
+                or len(self.JWT_SECRET_KEY) < 32
+            ):
+                raise ValueError(
+                    "JWT_SECRET_KEY must be set to a strong >=32 character secret in staging/production."
+                )
+        return self
 
 
 @lru_cache

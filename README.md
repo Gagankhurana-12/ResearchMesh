@@ -51,7 +51,10 @@ pip install -r requirements.txt
 
 # Configure environment variables
 Copy-Item .env.example .env
-# Edit backend\.env and set DATABASE_URL (e.g., postgresql://postgres:password@localhost:5432/researchmesh)
+# Edit backend\.env and set DATABASE_URL and JWT_SECRET_KEY
+
+# Run database migrations (after setting DATABASE_URL)
+.\venv\Scripts\alembic.exe upgrade head
 ```
 
 Start the FastAPI backend:
@@ -104,6 +107,8 @@ npm run build
 | Variable | Location | Description |
 | --- | --- | --- |
 | `DATABASE_URL` | `backend/.env` | PostgreSQL connection URL (Supabase or local) |
+| `JWT_SECRET_KEY` | `backend/.env` | Secret key (>=32 chars in staging/prod) for JWT signing |
+| `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `backend/.env` | JWT access token lifetime in minutes (default `60`) |
 | `CORS_ORIGINS` | `backend/.env` | Allowed frontend origins (comma-separated or JSON list) |
 | `API_V1_PREFIX` | `backend/.env` | Versioned API prefix (default `/api/v1`) |
 | `LOG_LEVEL` | `backend/.env` | Logging verbosity (`INFO`, `DEBUG`, etc.) |
